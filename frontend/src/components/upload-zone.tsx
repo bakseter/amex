@@ -36,7 +36,9 @@ const UploadZone = ({ onUploaded }: { onUploaded: (id: number) => void }) => {
 
     return (
         <div className="flex flex-col gap-1.5">
-            <div
+            <button
+                type="button"
+                disabled={isLoading}
                 onClick={() => ref.current?.click()}
                 onDragOver={(event) => {
                     event.preventDefault();
@@ -50,23 +52,23 @@ const UploadZone = ({ onUploaded }: { onUploaded: (id: number) => void }) => {
                     setDragging(false);
                     void handle(event.dataTransfer.files[0]);
                 }}
-                className={`cursor-pointer rounded-lg border border-dashed px-4 py-5 text-center text-sm transition-colors ${
+                className={`cursor-pointer rounded-lg border border-dashed px-4 py-5 text-center text-sm transition-colors disabled:cursor-wait ${
                     dragging
-                        ? 'border-andreas bg-surface2'
+                        ? 'border-accent bg-surface2'
                         : 'border-border2 text-muted2 hover:border-muted2 hover:bg-surface2'
                 }`}
             >
                 {isLoading ? 'Reading statement…' : 'Drop a statement CSV'}
-                <input
-                    ref={ref}
-                    type="file"
-                    accept=".csv,text/csv"
-                    className="hidden"
-                    onChange={(event) => {
-                        void handle(event.target.files?.[0]);
-                    }}
-                />
-            </div>
+            </button>
+            <input
+                ref={ref}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(event) => {
+                    void handle(event.target.files?.[0]);
+                }}
+            />
             {error && <div className="text-xs text-danger">{error}</div>}
         </div>
     );

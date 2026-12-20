@@ -2,10 +2,10 @@
 import { useState } from 'react';
 
 import {
+    useGetMetaQuery,
     useGetTransactionsQuery,
     useListInvoicesQuery,
 } from '@/api/transaction';
-import ExportBar from '@/components/export-bar';
 import InvoiceRow from '@/components/invoice-row';
 import Summary from '@/components/summary';
 import TransactionTable from '@/components/transaction-table';
@@ -14,18 +14,21 @@ import { monthLabel } from '@/utils/utils';
 
 const App = () => {
     const { data: invoices = [] } = useListInvoicesQuery();
+    const { data: meta } = useGetMetaQuery();
     const [activeId, setActiveId] = useState<number | null>(null);
     const [showInvoices, setShowInvoices] = useState(false);
+    const [showSummary, setShowSummary] = useState(false);
 
     const selectedId = activeId ?? invoices[0]?.id;
     const selected = invoices.find((invoice) => invoice.id === selectedId);
 
-    // Only for the header period label; the table fetches this too and RTK
-    // Query dedupes the request.
-    const { data: transactions = [] } = useGetTransactionsQuery(
-        selectedId ?? 0,
-        { skip: selectedId === undefined }
-    );
+    const {
+        data: transactions = [],
+        isLoading: transactionsLoading,
+        isError: transactionsError,
+    } = useGetTransactionsQuery(selectedId ?? 0, {
+        skip: selectedId === undefined,
+    });
 
     return (
         <div className="flex h-screen flex-col overflow-hidden bg-bg text-text md:flex-row">
@@ -70,6 +73,7 @@ const App = () => {
                     <>
                         <header className="flex shrink-0 items-baseline gap-3 border-b border-border px-5 py-3">
                             <button
+                                type="button"
                                 onClick={() => {
                                     setShowInvoices((show) => !show);
                                 }}
@@ -83,18 +87,45 @@ const App = () => {
                             <span className="truncate text-xs text-muted">
                                 {selected?.filename}
                             </span>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowSummary((show) => !show);
+                                }}
+                                className="ml-auto text-sm text-muted2 hover:text-text lg:hidden"
+                            >
+                                {showSummary ? 'Close' : 'Summary'}
+                            </button>
                         </header>
 
-                        <TransactionTable invoiceId={selectedId} />
-                        <ExportBar invoiceId={selectedId} />
+                        <TransactionTable
+                            transactions={transactions}
+                            isLoading={transactionsLoading}
+                            isError={transactionsError}
+                            meta={meta}
+                        />
                     </>
                 )}
             </main>
 
             {selectedId !== undefined && (
-                <aside className="hidden w-64 shrink-0 overflow-y-auto border-l border-border p-5 lg:block">
-                    <Summary invoiceId={selectedId} />
-                </aside>
+                <>
+                    {showSummary && (
+                        <button
+                            type="button"
+                            aria-label="Close summary"
+                            onClick={() => {
+                                setShowSummary(false);
+                            }}
+                            className="fixed inset-0 z-10 bg-black/20 lg:hidden"
+                        />
+                    )}
+                    <aside
+                        className={`${showSummary ? 'flex' : 'hidden'} fixed inset-y-0 right-0 z-20 w-72 shrink-0 flex-col overflow-y-auto border-l border-border bg-bg p-5 shadow-xl lg:static lg:z-auto lg:flex lg:w-64 lg:shadow-none`}
+                    >
+                        <Summary invoiceId={selectedId} />
+                    </aside>
+                </>
             )}
         </div>
     );

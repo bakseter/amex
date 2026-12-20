@@ -1,15 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"database/sql"
-	"encoding/csv"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
-	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,33 +40,50 @@ type txDTO struct {
 	Cardholder  string             `json:"cardholder"`
 	Category    string             `json:"category"`
 	IsShared    bool               `json:"isShared"`
-	Owes        map[string]float64 `json:"owes"`
 	Modified    bool               `json:"modified"`
-	SplitLocked bool               `json:"splitLocked"`
-	SplitReason string             `json:"splitReason"`
-	City        string             `json:"city"`
-	Country     string             `json:"country"`
+	Owes        map[string]float64 `json:"owes"`
 	Original    originalDTO        `json:"original"`
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
 
-func owes(amount float64, cardholder string, isShared bool) map[string]float64 {
-	res := make(map[string]float64, len(SplitRatio))
-	for _, p := range SplitRatio {
-		switch {
-		case isShared:
-			res[p.Name] = round2(amount * p.Ratio)
-		case p.Name == cardholder:
-			res[p.Name] = amount
-		default:
-			res[p.Name] = 0
+func owes(amount float64, cardholder string, isShared bool, persons []string) map[string]float64 {
+	res := make(map[string]float64, len(persons))
+	if len(persons) == 0 {
+		return res
+	}
+	if !isShared {
+		for _, p := range persons {
+			res[p] = 0
 		}
+		if _, ok := res[cardholder]; ok {
+			res[cardholder] = amount
+		}
+		return res
+	}
+
+	// Split in whole cents and hand the remainder to the first people in the
+	// sorted list, so the shares always add up to the transaction amount.
+	totalCents := int64(math.Round(amount * 100))
+	count := int64(len(persons))
+	base := totalCents / count
+	remainder := totalCents % count
+	step := int64(1)
+	if remainder < 0 {
+		step = -1
+		remainder = -remainder
+	}
+	for i, p := range persons {
+		cents := base
+		if int64(i) < remainder {
+			cents += step
+		}
+		res[p] = float64(cents) / 100
 	}
 	return res
 }
 
-func toDTO(t Transaction) txDTO {
+func toDTO(t Transaction, persons []string) txDTO {
 	return txDTO{
 		ID:          t.ID,
 		InvoiceID:   t.InvoiceID,
@@ -78,12 +93,8 @@ func toDTO(t Transaction) txDTO {
 		Cardholder:  t.Cardholder,
 		Category:    t.Category,
 		IsShared:    t.IsShared,
-		Owes:        owes(t.Amount, t.Cardholder, t.IsShared),
 		Modified:    t.Modified,
-		SplitLocked: t.SplitLocked,
-		SplitReason: t.SplitReason,
-		City:        t.City,
-		Country:     t.Country,
+		Owes:        owes(t.Amount, t.Cardholder, t.IsShared, persons),
 		Original: originalDTO{
 			Category:   t.OrigCategory,
 			IsShared:   t.OrigIsShared,
@@ -169,7 +180,7 @@ func (s *Server) uploadInvoice(c *gin.Context) {
 		return
 	}
 
-	inv, err := insertInvoice(s.db, header.Filename, data, parsed)
+	inv, err := insertInvoice(s.db, header.Filename, parsed)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -202,26 +213,6 @@ func (s *Server) listInvoices(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-// downloadInvoiceFile keeps the old /pdf path for frontend compatibility, but
-// now serves the stored CSV. /file is an alias you can migrate to.
-func (s *Server) downloadInvoiceFile(c *gin.Context) {
-	id, ok := pathID(c, "invoice_id")
-	if !ok {
-		return
-	}
-	inv, err := getInvoice(s.db, id)
-	if err != nil {
-		serverError(c, err)
-		return
-	}
-	if inv == nil {
-		detail(c, http.StatusNotFound, "Invoice not found")
-		return
-	}
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, inv.Filename))
-	c.Data(http.StatusOK, "text/csv; charset=utf-8", inv.Data)
-}
-
 func (s *Server) deleteInvoice(c *gin.Context) {
 	id, ok := pathID(c, "invoice_id")
 	if !ok {
@@ -246,19 +237,22 @@ func (s *Server) getTransactions(c *gin.Context) {
 	if !ok {
 		return
 	}
+	persons, err := CardholderNames(s.db)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
 	out := make([]txDTO, 0, len(txs))
 	for _, t := range txs {
-		out = append(out, toDTO(t))
+		out = append(out, toDTO(t, persons))
 	}
 	c.JSON(http.StatusOK, out)
 }
 
 type txUpdate struct {
-	IsShared    *bool   `json:"isShared"`
-	Category    *string `json:"category"`
-	Cardholder  *string `json:"cardholder"`
-	SplitReason *string `json:"splitReason"`
-	ResetSplit  *bool   `json:"resetSplit"`
+	IsShared   *bool   `json:"isShared"`
+	Category   *string `json:"category"`
+	Cardholder *string `json:"cardholder"`
 }
 
 func (s *Server) updateTransaction(c *gin.Context) {
@@ -270,6 +264,24 @@ func (s *Server) updateTransaction(c *gin.Context) {
 	var body txUpdate
 	if err := c.ShouldBindJSON(&body); err != nil {
 		detail(c, http.StatusUnprocessableEntity, "Invalid request body")
+		return
+	}
+
+	if body.Category != nil {
+		category := strings.TrimSpace(*body.Category)
+		if category == "" {
+			detail(c, http.StatusUnprocessableEntity, "Category cannot be empty")
+			return
+		}
+		body.Category = &category
+	}
+	persons, err := CardholderNames(s.db)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if body.Cardholder != nil && !slices.Contains(persons, *body.Cardholder) {
+		detail(c, http.StatusUnprocessableEntity, fmt.Sprintf("Unknown cardholder %q", *body.Cardholder))
 		return
 	}
 
@@ -285,31 +297,18 @@ func (s *Server) updateTransaction(c *gin.Context) {
 
 	changed := false
 
-	if body.IsShared != nil {
-		t.IsShared = *body.IsShared
-		t.SplitLocked = true // a deliberate choice survives later rule runs
-		changed = true
-	}
-
-	if body.SplitReason != nil {
-		t.SplitReason = strings.TrimSpace(*body.SplitReason)
-		changed = true
-	}
-
-	if body.ResetSplit != nil && *body.ResetSplit {
-		t.SplitLocked = false
-		t.SplitReason = ""
-		t.IsShared = sharedDefault(t.Category)
-		changed = true
-	}
-
 	if body.Category != nil {
 		t.Category = *body.Category
 		changed = true
-		// Changing category alone re-derives the shared flag, same as before.
+		// Changing category alone re-derives the shared flag.
 		if body.IsShared == nil {
 			t.IsShared = sharedDefault(t.Category)
 		}
+	}
+
+	if body.IsShared != nil {
+		t.IsShared = *body.IsShared
+		changed = true
 	}
 
 	if body.Cardholder != nil {
@@ -321,22 +320,20 @@ func (s *Server) updateTransaction(c *gin.Context) {
 		t.Modified = t.Category != t.OrigCategory ||
 			t.IsShared != t.OrigIsShared ||
 			t.Cardholder != t.OrigCardholder
-
-		if err := updateTransactionFull(s.db, t); err != nil {
+		if err := updateTransaction(s.db, t); err != nil {
 			serverError(c, err)
 			return
 		}
 	}
 
-	c.JSON(http.StatusOK, toDTO(*t))
+	c.JSON(http.StatusOK, toDTO(*t, persons))
 }
 
 // ── Summary ────────────────────────────────────────────────────────────────────
 
 // categoryTotals aggregates per category, preserving first-appearance order so
 // ties sort the same way Python's stable sort did.
-func categoryTotals(txs []Transaction) ([]string, map[string]map[string]float64) {
-	persons := PersonNames()
+func categoryTotals(txs []Transaction, persons []string) ([]string, map[string]map[string]float64) {
 	var order []string
 	totals := map[string]map[string]float64{}
 
@@ -351,7 +348,7 @@ func categoryTotals(txs []Transaction) ([]string, map[string]map[string]float64)
 			order = append(order, t.Category)
 		}
 		e["total"] += t.Amount
-		for p, v := range owes(t.Amount, t.Cardholder, t.IsShared) {
+		for p, v := range owes(t.Amount, t.Cardholder, t.IsShared, persons) {
 			e[p] += v
 		}
 	}
@@ -362,13 +359,13 @@ func categoryTotals(txs []Transaction) ([]string, map[string]map[string]float64)
 	return order, totals
 }
 
-func personTotals(txs []Transaction) map[string]float64 {
+func personTotals(txs []Transaction, persons []string) map[string]float64 {
 	out := map[string]float64{}
-	for _, p := range PersonNames() {
+	for _, p := range persons {
 		out[p] = 0
 	}
 	for _, t := range txs {
-		for p, v := range owes(t.Amount, t.Cardholder, t.IsShared) {
+		for p, v := range owes(t.Amount, t.Cardholder, t.IsShared, persons) {
 			out[p] += v
 		}
 	}
@@ -380,8 +377,13 @@ func (s *Server) getSummary(c *gin.Context) {
 	if !ok {
 		return
 	}
+	persons, err := CardholderNames(s.db)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
 
-	order, totals := categoryTotals(txs)
+	order, totals := categoryTotals(txs, persons)
 
 	// byCategory is a list of [category, {total, <person>...}] pairs, matching
 	// the shape Python's sorted(dict.items()) produced.
@@ -397,139 +399,22 @@ func (s *Server) getSummary(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"byCategory":   byCategory,
-		"personTotals": personTotals(txs),
-		"grandTotal":   grand,
-		"persons":      PersonNames(),
+		"personTotals": personTotals(txs, persons),
+		"grandTotal":   round2(grand),
+		"persons":      persons,
 	})
-}
-
-// ── CSV export ─────────────────────────────────────────────────────────────────
-
-func (s *Server) exportRedirect(c *gin.Context) {
-	detail(c, http.StatusMovedPermanently,
-		"Use /api/invoices/{id}/export/transactions or /export/summary")
-}
-
-func sendCSV(c *gin.Context, filename string, write func(*csv.Writer) error) {
-	var buf bytes.Buffer
-	w := csv.NewWriter(&buf)
-	w.UseCRLF = true // Python's csv.writer default
-
-	if err := write(w); err != nil {
-		serverError(c, err)
-		return
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		serverError(c, err)
-		return
-	}
-
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	c.Data(http.StatusOK, "text/csv; charset=utf-8", buf.Bytes())
-}
-
-func stem(filename string) string {
-	base := filepath.Base(filename)
-	return strings.TrimSuffix(base, filepath.Ext(base))
-}
-
-func (s *Server) exportTransactions(c *gin.Context) {
-	filename, txs, ok := s.loadInvoiceTransactions(c)
-	if !ok {
-		return
-	}
-	persons := PersonNames()
-
-	sendCSV(c, stem(filename)+".csv", func(w *csv.Writer) error {
-		head := []string{
-			"Date", "Description", "Category", "Amount (NOK)",
-			"Cardholder", "Shared", "Modified",
-		}
-		for _, p := range persons {
-			head = append(head, p+" owes (NOK)")
-		}
-		if err := w.Write(head); err != nil {
-			return err
-		}
-
-		for _, t := range txs {
-			o := owes(t.Amount, t.Cardholder, t.IsShared)
-			row := []string{
-				t.Date,
-				t.Description,
-				t.Category,
-				fmt.Sprintf("%.2f", t.Amount),
-				t.Cardholder,
-				yesNo(t.IsShared),
-				yesNo(t.Modified),
-			}
-			for _, p := range persons {
-				row = append(row, fmt.Sprintf("%.2f", o[p]))
-			}
-			if err := w.Write(row); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-func (s *Server) exportSummary(c *gin.Context) {
-	filename, txs, ok := s.loadInvoiceTransactions(c)
-	if !ok {
-		return
-	}
-	persons := PersonNames()
-	order, totals := categoryTotals(txs)
-
-	grand := 0.0
-	for _, t := range txs {
-		grand += t.Amount
-	}
-	pt := personTotals(txs)
-
-	sendCSV(c, stem(filename)+"-summary.csv", func(w *csv.Writer) error {
-		head := []string{"Category", "Total (NOK)"}
-		for _, p := range persons {
-			head = append(head, p+" owes (NOK)")
-		}
-		if err := w.Write(head); err != nil {
-			return err
-		}
-
-		for _, cat := range order {
-			row := []string{cat, fmt.Sprintf("%.2f", totals[cat]["total"])}
-			for _, p := range persons {
-				row = append(row, fmt.Sprintf("%.2f", totals[cat][p]))
-			}
-			if err := w.Write(row); err != nil {
-				return err
-			}
-		}
-
-		row := []string{"TOTAL", fmt.Sprintf("%.2f", grand)}
-		for _, p := range persons {
-			row = append(row, fmt.Sprintf("%.2f", pt[p]))
-		}
-		return w.Write(row)
-	})
-}
-
-func yesNo(b bool) string {
-	if b {
-		return "yes"
-	}
-	return "no"
 }
 
 // ── Meta ───────────────────────────────────────────────────────────────────────
 
 func (s *Server) getMeta(c *gin.Context) {
+	cardholders, err := CardholderNames(s.db)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"categories":       AllCategories(),
-		"splitRatio":       splitRatioMap(),
-		"cardholders":      CardholderNames(),
-		"sharedCategories": SharedCategoryList(),
+		"categories":  AllCategories(),
+		"cardholders": cardholders,
 	})
 }

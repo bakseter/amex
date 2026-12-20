@@ -24,13 +24,9 @@ spec:
 
     - fromEndpoints:
         - matchLabels:
-            k8s:io.kubernetes.pod.namespace: kagent
-            app.kubernetes.io/name: kagent
-            app.kubernetes.io/component: controller
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: kagent
-            app.kubernetes.io/managed-by: kagent
-            app.kubernetes.io/name: amex-agent
+            k8s:io.kubernetes.pod.namespace: agentgateway-system
+            app.kubernetes.io/name: mcp-gateway
+            gateway.networking.k8s.io/gateway-name: mcp-gateway
       toPorts:
         - ports:
             - port: '8000'
@@ -38,19 +34,6 @@ spec:
           rules:
             http:
               - path: '/mcp$'
-
-  #   - fromEndpoints:
-  #       - matchLabels:
-  #           k8s:io.kubernetes.pod.namespace: monitoring
-  #           app.kubernetes.io/name: prometheus
-  #     toPorts:
-  #       - rules:
-  #           http:
-  #             - path: '/metrics'
-  #               method: 'GET'
-  #         ports:
-  #           - port: '8080'
-  #             protocol: TCP
 
   egress:
     - toEndpoints:
@@ -63,7 +46,7 @@ spec:
               protocol: ANY
           rules:
             dns:
-              - matchPattern: '*'
+              - matchName: 'amex-database-rw.amex.svc.cluster.local'
 
     - toEndpoints:
         - matchLabels:
@@ -71,13 +54,4 @@ spec:
       toPorts:
         - ports:
             - port: '5432'
-              protocol: TCP
-
-    - toEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: monitoring
-            app.kubernetes.io/name: alloy
-      toPorts:
-        - ports:
-            - port: '4317'
               protocol: TCP

@@ -1,5 +1,4 @@
-// utils/utils.ts
-import type { Meta, Transaction } from '@/api/transaction';
+import type { Transaction } from '@/api/transaction';
 
 const nok = new Intl.NumberFormat('nb-NO', {
     minimumFractionDigits: 2,
@@ -12,7 +11,12 @@ const formatNumber = (num: number) => nok.format(num);
  * Each person gets a fixed colour, assigned by their position in the cardholder
  * list rather than by name, so the palette holds if the names ever change.
  */
-const PERSON_COLORS = ['var(--color-andreas)', 'var(--color-nikoline)'];
+const PERSON_COLORS = [
+    'var(--color-accent)',
+    'var(--color-person-2)',
+    'var(--color-person-3)',
+    'var(--color-person-4)',
+];
 
 const personColor = (name: string, people: string[]) => {
     const index = people.indexOf(name);
@@ -26,13 +30,29 @@ const personColor = (name: string, people: string[]) => {
 
 /** Statement dates arrive as dd.mm.yy. */
 const parseStatementDate = (date: string) => {
-    const [day, month, year] = date.split('.');
+    const [day, month, year] = date.split('.').map(Number);
 
-    if (!day || !month || !year) {
+    if (
+        day === undefined ||
+        month === undefined ||
+        year === undefined ||
+        !Number.isInteger(day) ||
+        !Number.isInteger(month) ||
+        !Number.isInteger(year)
+    ) {
         return null;
     }
 
-    return new Date(2000 + Number(year), Number(month) - 1, Number(day));
+    const parsed = new Date(2000 + year, month - 1, day);
+    if (
+        parsed.getFullYear() !== 2000 + year ||
+        parsed.getMonth() !== month - 1 ||
+        parsed.getDate() !== day
+    ) {
+        return null;
+    }
+
+    return parsed;
 };
 
 const monthLabel = (transactions: Transaction[]) => {
@@ -59,20 +79,4 @@ const monthLabel = (transactions: Transaction[]) => {
         : `${format(first)} – ${format(last)}`;
 };
 
-/**
- * How much the balance moves if this transaction's split flips. This is the
- * only number that says whether a row is worth arguing about.
- */
-const splitImpact = (transaction: Transaction, meta: Meta | undefined) => {
-    const ratio = meta?.splitRatio[transaction.cardholder] ?? 0.5;
-
-    return transaction.amount * (1 - ratio);
-};
-
-export {
-    formatNumber,
-    monthLabel,
-    parseStatementDate,
-    personColor,
-    splitImpact,
-};
+export { formatNumber, monthLabel, parseStatementDate, personColor };

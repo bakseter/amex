@@ -10,31 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // ── Configuration ──────────────────────────────────────────────────────────────
-
-// Person is one payer. Order matters: it decides column order in JSON arrays
-// and CSV exports (Python relied on dict insertion order for this).
-type Person struct {
-	Name  string
-	Ratio float64
-}
-
-var SplitRatio = []Person{
-	{Name: "Andreas", Ratio: 0.60},
-	{Name: "Nikoline", Ratio: 0.40},
-}
-
-// Cardholders maps a person to the substrings that may appear in the CSV's
-// "Kortmedlem" column (which holds the full name, e.g. OLA NORDMANN).
-var Cardholders = []struct {
-	Name    string
-	Matches []string
-}{
-	{Name: "Andreas", Matches: []string{"ANDREAS"}},
-	{Name: "Nikoline", Matches: []string{"NIKOLINE"}},
-}
 
 // SkipNonPositive drops rows with an amount <= 0, matching the old PDF parser.
 // Amex writes credits/refunds with a leading minus; note that the sample export
@@ -109,24 +88,6 @@ func init() {
 	sort.Strings(builtinCategories)
 }
 
-// PersonNames returns the payers in configured order.
-func PersonNames() []string {
-	names := make([]string, 0, len(SplitRatio))
-	for _, p := range SplitRatio {
-		names = append(names, p.Name)
-	}
-	return names
-}
-
-// CardholderNames returns the configured cardholders in order.
-func CardholderNames() []string {
-	out := make([]string, 0, len(Cardholders))
-	for _, c := range Cardholders {
-		out = append(out, c.Name)
-	}
-	return out
-}
-
 // ── Parsed transaction ─────────────────────────────────────────────────────────
 
 type ParsedTransaction struct {
@@ -136,10 +97,19 @@ type ParsedTransaction struct {
 	Cardholder  string
 	Category    string
 	IsShared    bool
-	City        string
-	Country     string
 
 	when time.Time // used for sorting only, not persisted
+}
+
+// AllCategories returns the built-in category names, sorted.
+func AllCategories() []string {
+	out := make([]string, len(builtinCategories))
+	copy(out, builtinCategories)
+	return out
+}
+
+func sharedDefault(category string) bool {
+	return SharedCategories[category]
 }
 
 // ── CSV parsing ────────────────────────────────────────────────────────────────
@@ -174,14 +144,11 @@ func ParseCSV(data []byte) ([]ParsedTransaction, error) {
 	iDesc := columnIndex(head, "beskrivelse", "description")
 	iAmount := columnIndex(head, "beløp", "belop", "amount")
 	iMember := columnIndex(head, "kortmedlem", "kortinnehaver", "card member")
-	iCity := columnIndex(head, "sted", "city")
-	iCountry := columnIndex(head, "land", "country")
 
 	if iDate < 0 || iDesc < 0 || iAmount < 0 {
 		return nil, errors.New(`CSV is missing one of the required columns: "Dato", "Beskrivelse", "Beløp"`)
 	}
 
-	defaultHolder := Cardholders[0].Name
 	out := make([]ParsedTransaction, 0, len(rows)-1)
 
 	for _, row := range rows[1:] {
@@ -207,7 +174,7 @@ func ParseCSV(data []byte) ([]ParsedTransaction, error) {
 			continue
 		}
 
-		holder := matchCardholder(field(row, iMember), defaultHolder)
+		holder := normalizeCardholder(field(row, iMember))
 		cat, shared := classify(desc)
 
 		out = append(out, ParsedTransaction{
@@ -217,8 +184,6 @@ func ParseCSV(data []byte) ([]ParsedTransaction, error) {
 			Cardholder:  holder,
 			Category:    cat,
 			IsShared:    shared,
-			City:        collapseSpaces(field(row, iCity)),
-			Country:     collapseSpaces(field(row, iCountry)),
 			when:        when,
 		})
 	}
@@ -234,22 +199,9 @@ func ParseCSV(data []byte) ([]ParsedTransaction, error) {
 }
 
 // classify returns the category for a description and whether it should be
-// split. Saved rules are checked first, so a correction beats the defaults
-// compiled in below; a rule may also override the split directly, which is how
-// "Vinmonopolet is shared but Steam is not" gets expressed without inventing a
-// category for each.
+// split, using the rules compiled in below and the category's shared default.
 func classify(description string) (string, bool) {
 	desc := strings.ToLower(description)
-
-	for _, r := range currentRules() {
-		if r.re.MatchString(desc) {
-			if r.IsShared != nil {
-				return r.Category, *r.IsShared
-			}
-			return r.Category, sharedDefault(r.Category)
-		}
-	}
-
 	for _, rule := range categoryRules {
 		if rule.re.MatchString(desc) {
 			return rule.cat, sharedDefault(rule.cat)
@@ -326,14 +278,33 @@ func parseDate(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unrecognised date %q", s)
 }
 
-func matchCardholder(member, fallback string) string {
-	m := strings.ToUpper(member)
-	for _, c := range Cardholders {
-		for _, want := range c.Matches {
-			if strings.Contains(m, strings.ToUpper(want)) {
-				return c.Name
+// normalizeCardholder turns the CSV's Kortmedlem value into the display name
+// used throughout the app. No cardholder names are configured in code.
+func normalizeCardholder(raw string) string {
+	s := collapseSpaces(raw)
+	if s == "" {
+		return "Unknown"
+	}
+
+	words := strings.Fields(s)
+	for i, w := range words {
+		var b strings.Builder
+		upperNext := true
+		for _, r := range w {
+			switch {
+			case unicode.IsLetter(r):
+				if upperNext {
+					b.WriteRune(unicode.ToUpper(r))
+				} else {
+					b.WriteRune(unicode.ToLower(r))
+				}
+				upperNext = false
+			default:
+				b.WriteRune(r)
+				upperNext = r == '-' || r == '\''
 			}
 		}
+		words[i] = b.String()
 	}
-	return fallback
+	return strings.Join(words, " ")
 }
