@@ -28,7 +28,6 @@ spec:
               cpu: 10m
               memory: 16Mi
             limits:
-              cpu: 100m
               memory: 64Mi
           securityContext:
             readOnlyRootFilesystem: true
@@ -39,16 +38,6 @@ spec:
       volumes:
         - name: nginx-tmp
           emptyDir: {}
-      #     affinity:
-      #       podAntiAffinity:
-      #         requiredDuringSchedulingIgnoredDuringExecution:
-      #           - labelSelector:
-      #               matchExpressions:
-      #                 - key: app
-      #                   operator: In
-      #                   values:
-      #                     - amex-frontend
-      #             topologyKey: bakseter.net/physical-node
       securityContext:
         fsGroup: 65534
         runAsNonRoot: true

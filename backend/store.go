@@ -7,13 +7,11 @@ import (
 
 // Table names match the SQLAlchemy models so an existing database keeps working.
 // "transaction" is a reserved word in Postgres, so it is always quoted.
-// pdf_data now holds the raw CSV bytes; the column name is kept for compatibility.
 const schema = `
 CREATE TABLE IF NOT EXISTS invoice (
     id          SERIAL PRIMARY KEY,
     filename    TEXT NOT NULL,
-    uploaded_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
-    pdf_data    BYTEA NOT NULL
+    uploaded_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
 );
 
 CREATE TABLE IF NOT EXISTS "transaction" (
@@ -25,52 +23,51 @@ CREATE TABLE IF NOT EXISTS "transaction" (
     cardholder      TEXT NOT NULL,
     category        TEXT NOT NULL,
     is_shared       BOOLEAN NOT NULL DEFAULT FALSE,
+    modified        BOOLEAN NOT NULL DEFAULT FALSE,
     orig_category   TEXT NOT NULL,
     orig_is_shared  BOOLEAN NOT NULL,
-    orig_cardholder TEXT NOT NULL,
-    modified        BOOLEAN NOT NULL DEFAULT FALSE
+    orig_cardholder TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS ix_transaction_invoice_id ON "transaction" (invoice_id);
 
--- Category rules learned after the fact. These take precedence over the rules
--- compiled into parse.go, and are applied to future uploads automatically.
-CREATE TABLE IF NOT EXISTS category_rule (
-    id         SERIAL PRIMARY KEY,
-    pattern    TEXT NOT NULL UNIQUE,
-    category   TEXT NOT NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
-);
+-- Restore original snapshot columns for databases created while they were
+-- absent. Legacy columns and tables from removed features are left in place so
+-- startup never destroys existing data.
+ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS modified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS orig_category TEXT;
+ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS orig_is_shared BOOLEAN;
+ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS orig_cardholder TEXT;
+UPDATE "transaction" SET orig_category = category WHERE orig_category IS NULL;
+UPDATE "transaction" SET orig_is_shared = is_shared WHERE orig_is_shared IS NULL;
+UPDATE "transaction" SET orig_cardholder = cardholder WHERE orig_cardholder IS NULL;
+ALTER TABLE "transaction" ALTER COLUMN orig_category SET NOT NULL;
+ALTER TABLE "transaction" ALTER COLUMN orig_is_shared SET NOT NULL;
+ALTER TABLE "transaction" ALTER COLUMN orig_cardholder SET NOT NULL;
 
--- A rule can override the split instead of inheriting it from the category.
-ALTER TABLE category_rule ADD COLUMN IF NOT EXISTS is_shared BOOLEAN;
-
--- Categories created after the fact, beyond the ones compiled into parse.go.
-CREATE TABLE IF NOT EXISTS category (
-    name          TEXT PRIMARY KEY,
-    shared_default BOOLEAN NOT NULL DEFAULT FALSE,
-    note          TEXT NOT NULL DEFAULT '',
-    created_at    TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'utc')
-);
-
--- split_locked marks a split that was decided deliberately, so bulk rule runs
--- leave it alone. split_reason records why.
-ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS split_locked BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS split_reason TEXT NOT NULL DEFAULT '';
-
--- Location from the CSV, useful context for deciding whether a charge was joint.
-ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS city TEXT NOT NULL DEFAULT '';
-ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT '';
+-- Earlier schemas required pdf_data, which is no longer written. Keep any
+-- stored bytes but make the column nullable so new uploads work.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'invoice'
+          AND column_name = 'pdf_data'
+    ) THEN
+        ALTER TABLE invoice ALTER COLUMN pdf_data DROP NOT NULL;
+    END IF;
+END $$;
 `
 
 type Invoice struct {
 	ID         int64
 	Filename   string
 	UploadedAt time.Time
-	Data       []byte
 }
 
-// InvoiceRow is an invoice plus its transaction count, without the file bytes.
+// InvoiceRow is an invoice plus its transaction count.
 type InvoiceRow struct {
 	ID               int64
 	Filename         string
@@ -110,46 +107,25 @@ type Transaction struct {
 	Cardholder     string
 	Category       string
 	IsShared       bool
+	Modified       bool
 	OrigCategory   string
 	OrigIsShared   bool
 	OrigCardholder string
-	Modified       bool
-	SplitLocked    bool
-	SplitReason    string
-	City           string
-	Country        string
 }
 
 const txColumns = `id, invoice_id, "date", description, amount, cardholder,
-                   category, is_shared, orig_category, orig_is_shared,
-                   orig_cardholder, modified, split_locked, split_reason,
-                   city, country`
+                   category, is_shared, modified, orig_category, orig_is_shared,
+                   orig_cardholder`
 
 func scanTransaction(s interface{ Scan(...any) error }) (Transaction, error) {
 	var t Transaction
 	err := s.Scan(&t.ID, &t.InvoiceID, &t.Date, &t.Description, &t.Amount,
-		&t.Cardholder, &t.Category, &t.IsShared, &t.OrigCategory,
-		&t.OrigIsShared, &t.OrigCardholder, &t.Modified,
-		&t.SplitLocked, &t.SplitReason, &t.City, &t.Country)
+		&t.Cardholder, &t.Category, &t.IsShared, &t.Modified,
+		&t.OrigCategory, &t.OrigIsShared, &t.OrigCardholder)
 	return t, err
 }
 
-// getInvoice returns nil (and no error) when the invoice does not exist.
-func getInvoice(db *sql.DB, id int64) (*Invoice, error) {
-	var inv Invoice
-	err := db.QueryRow(
-		`SELECT id, filename, uploaded_at, pdf_data FROM invoice WHERE id = $1`, id,
-	).Scan(&inv.ID, &inv.Filename, &inv.UploadedAt, &inv.Data)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &inv, nil
-}
-
-// invoiceExists avoids pulling the file bytes when we only need the row.
+// invoiceExists avoids pulling the whole invoice row when we only need the name.
 func invoiceExists(db *sql.DB, id int64) (bool, string, error) {
 	var filename string
 	err := db.QueryRow(`SELECT filename FROM invoice WHERE id = $1`, id).Scan(&filename)
@@ -185,7 +161,33 @@ func listTransactions(db *sql.DB, invoiceID int64) ([]Transaction, error) {
 	return out, rows.Err()
 }
 
-func getTransaction(db *sql.DB, id int64) (*Transaction, error) {
+// CardholderNames returns the distinct cardholders found in uploaded CSV rows,
+// sorted for a stable column order. It reads the immutable parsed snapshot so
+// editing or deleting transactions cannot remove a person from the list.
+func CardholderNames(db *sql.DB) ([]string, error) {
+	rows, err := db.Query(`SELECT DISTINCT orig_cardholder FROM "transaction" ORDER BY orig_cardholder`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+type queryRower interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// getTransaction returns nil (and no error) when the transaction does not exist.
+func getTransaction(db queryRower, id int64) (*Transaction, error) {
 	row := db.QueryRow(`SELECT `+txColumns+` FROM "transaction" WHERE id = $1`, id)
 	t, err := scanTransaction(row)
 	if err == sql.ErrNoRows {
@@ -197,7 +199,7 @@ func getTransaction(db *sql.DB, id int64) (*Transaction, error) {
 	return &t, nil
 }
 
-func insertInvoice(db *sql.DB, filename string, data []byte, parsed []ParsedTransaction) (*Invoice, error) {
+func insertInvoice(db *sql.DB, filename string, parsed []ParsedTransaction) (*Invoice, error) {
 	dbTransaction, err := db.Begin()
 	if err != nil {
 		return nil, err
@@ -207,9 +209,9 @@ func insertInvoice(db *sql.DB, filename string, data []byte, parsed []ParsedTran
 	var inv Invoice
 	inv.Filename = filename
 	err = dbTransaction.QueryRow(
-		`INSERT INTO invoice (filename, uploaded_at, pdf_data)
-		 VALUES ($1, $2, $3) RETURNING id, uploaded_at`,
-		filename, time.Now().UTC(), data,
+		`INSERT INTO invoice (filename, uploaded_at) VALUES ($1, $2)
+		 RETURNING id, uploaded_at`,
+		filename, time.Now().UTC(),
 	).Scan(&inv.ID, &inv.UploadedAt)
 	if err != nil {
 		return nil, err
@@ -218,8 +220,8 @@ func insertInvoice(db *sql.DB, filename string, data []byte, parsed []ParsedTran
 	stmt, err := dbTransaction.Prepare(
 		`INSERT INTO "transaction"
 		 (invoice_id, "date", description, amount, cardholder, category, is_shared,
-		  orig_category, orig_is_shared, orig_cardholder, modified, city, country)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,false,$11,$12)`,
+		  orig_category, orig_is_shared, orig_cardholder)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
 	)
 	if err != nil {
 		return nil, err
@@ -228,8 +230,7 @@ func insertInvoice(db *sql.DB, filename string, data []byte, parsed []ParsedTran
 
 	for _, p := range parsed {
 		_, err := stmt.Exec(inv.ID, p.Date, p.Description, p.Amount, p.Cardholder,
-			p.Category, p.IsShared, p.Category, p.IsShared, p.Cardholder,
-			p.City, p.Country)
+			p.Category, p.IsShared, p.Category, p.IsShared, p.Cardholder)
 		if err != nil {
 			return nil, err
 		}
@@ -268,25 +269,16 @@ func deleteInvoice(db *sql.DB, id int64) (bool, error) {
 	return true, dbTransaction.Commit()
 }
 
-func updateTransaction(db *sql.DB, t *Transaction) error {
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func updateTransaction(db execer, t *Transaction) error {
 	_, err := db.Exec(
 		`UPDATE "transaction"
 		 SET category = $1, is_shared = $2, cardholder = $3, modified = $4
 		 WHERE id = $5`,
 		t.Category, t.IsShared, t.Cardholder, t.Modified, t.ID,
-	)
-	return err
-}
-
-// updateTransactionFull also writes the split lock and its reason.
-func updateTransactionFull(db *sql.DB, t *Transaction) error {
-	_, err := db.Exec(
-		`UPDATE "transaction"
-		 SET category = $1, is_shared = $2, cardholder = $3, modified = $4,
-		     split_locked = $5, split_reason = $6
-		 WHERE id = $7`,
-		t.Category, t.IsShared, t.Cardholder, t.Modified,
-		t.SplitLocked, t.SplitReason, t.ID,
 	)
 	return err
 }

@@ -15,8 +15,10 @@
     --color-muted: #9a9aa0;
     --color-muted2: #6e6e76;
 
-    --color-andreas: #2563eb;
-    --color-nikoline: #ea580c;
+    --color-accent: #2563eb;
+    --color-person-2: #ea580c;
+    --color-person-3: #9333ea;
+    --color-person-4: #0d9488;
     --color-shared: #16a34a;
     --color-danger: #dc2626;
 }
@@ -42,7 +44,7 @@ body,
 }
 
 :focus-visible {
-    outline: 2px solid var(--color-andreas);
+    outline: 2px solid var(--color-accent);
     outline-offset: 1px;
     border-radius: 4px;
 }

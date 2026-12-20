@@ -29,8 +29,6 @@ func corsMiddleware(origins string) gin.HandlerFunc {
 			c.Header("Vary", "Origin")
 			c.Header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 			c.Header("Access-Control-Allow-Headers", "Content-Type")
-			// So the frontend can read the download filename.
-			c.Header("Access-Control-Expose-Headers", "Content-Disposition")
 			c.Header("Access-Control-Max-Age", "86400")
 		}
 
@@ -72,14 +70,6 @@ func main() {
 		slog.Error("could not create schema", "err", err)
 		os.Exit(1)
 	}
-	if err := loadCategories(db); err != nil {
-		slog.Error("could not load categories", "err", err)
-		os.Exit(1)
-	}
-	if err := loadCategoryRules(db); err != nil {
-		slog.Error("could not load category rules", "err", err)
-		os.Exit(1)
-	}
 
 	server := &Server{db: db}
 
@@ -94,24 +84,12 @@ func main() {
 	{
 		api.POST("/invoices", server.uploadInvoice)
 		api.GET("/invoices", server.listInvoices)
-
-		// Old path, kept so the frontend does not have to change; it now
-		// returns the stored CSV rather than a PDF.
-		api.GET("/invoices/:invoice_id/pdf", server.downloadInvoiceFile)
-		api.GET("/invoices/:invoice_id/file", server.downloadInvoiceFile)
-		api.GET("/invoices/:invoice_id/csv", server.downloadInvoiceFile)
-
 		api.DELETE("/invoices/:invoice_id", server.deleteInvoice)
 
 		api.GET("/invoices/:invoice_id/transactions", server.getTransactions)
 		api.PATCH("/transactions/:transaction_id", server.updateTransaction)
 
 		api.GET("/invoices/:invoice_id/summary", server.getSummary)
-
-		api.POST("/invoices/:invoice_id/export", server.exportRedirect)
-		api.GET("/invoices/:invoice_id/export/transactions", server.exportTransactions)
-		api.GET("/invoices/:invoice_id/export/summary", server.exportSummary)
-
 		api.GET("/meta", server.getMeta)
 	}
 

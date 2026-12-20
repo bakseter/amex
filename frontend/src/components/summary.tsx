@@ -1,19 +1,22 @@
 // components/summary.tsx
-import { useGetMetaQuery, useGetSummaryQuery } from '@/api/transaction';
+import { useGetSummaryQuery } from '@/api/transaction';
 import { formatNumber, personColor } from '@/utils/utils';
 
 const Summary = ({ invoiceId }: { invoiceId: number }) => {
-    const { data } = useGetSummaryQuery(invoiceId);
-    const { data: meta } = useGetMetaQuery();
+    const { data, isLoading, isError } = useGetSummaryQuery(invoiceId);
 
-    if (!data) {
-        return null;
+    if (isLoading) {
+        return <div className="text-sm text-muted2">Loading summary…</div>;
+    }
+
+    if (isError || !data) {
+        return <div className="text-sm text-danger">Could not load summary.</div>;
     }
 
     const largest = data.byCategory[0]?.[1].total ?? 0;
 
     return (
-        <div className="flex flex-col gap-6">
+        <div className="flex w-full flex-col gap-6">
             <div className="flex flex-col gap-4">
                 {data.persons.map((person) => (
                     <div key={person} className="flex flex-col gap-0.5">
@@ -47,9 +50,9 @@ const Summary = ({ invoiceId }: { invoiceId: number }) => {
                 ))}
             </div>
 
-            <div className="flex items-baseline justify-between border-t border-border pt-3">
-                <span className="text-muted2">Statement total</span>
-                <span className="font-medium tabular-nums">
+            <div className="flex items-baseline justify-between gap-3 border-t border-border pt-3">
+                <span className="shrink-0 text-muted2">Statement total</span>
+                <span className="shrink-0 font-medium tabular-nums">
                     {formatNumber(data.grandTotal)}
                 </span>
             </div>
@@ -80,17 +83,9 @@ const Summary = ({ invoiceId }: { invoiceId: number }) => {
                 ))}
             </div>
 
-            {meta && (
-                <div className="text-xs text-muted">
-                    Shared costs split{' '}
-                    {data.persons
-                        .map(
-                            (person) =>
-                                `${((meta.splitRatio[person] ?? 0) * 100).toFixed(0)}%`
-                        )
-                        .join(' / ')}
-                </div>
-            )}
+            <div className="text-xs text-muted">
+                Shared costs split evenly
+            </div>
         </div>
     );
 };

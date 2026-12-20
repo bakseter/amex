@@ -26,13 +26,8 @@ export interface Transaction {
     cardholder: string;
     category: string;
     isShared: boolean;
-    owes: Record<string, number>;
     modified: boolean;
-    /** Split was decided deliberately and survives rule runs. */
-    splitLocked: boolean;
-    splitReason: string;
-    city: string;
-    country: string;
+    owes: Record<string, number>;
     original: TransactionOriginal;
 }
 
@@ -40,9 +35,6 @@ export interface TransactionPatch {
     isShared?: boolean;
     category?: string;
     cardholder?: string;
-    splitReason?: string;
-    /** Unlock the split and fall back to the category default. */
-    resetSplit?: boolean;
 }
 
 export interface Invoice {
@@ -63,8 +55,6 @@ export interface UploadResult {
 export interface Meta {
     categories: string[];
     cardholders: string[];
-    sharedCategories: string[];
-    splitRatio: Record<string, number>;
 }
 
 export interface Summary {
@@ -73,9 +63,6 @@ export interface Summary {
     grandTotal: number;
     persons: string[];
 }
-
-const blobUrl = async (response: Response) =>
-    URL.createObjectURL(await response.blob());
 
 // ── API ────────────────────────────────────────────────────────────────────────
 
@@ -98,7 +85,7 @@ const api = createApi({
 
                 return { url: 'invoices', method: 'POST', body };
             },
-            invalidatesTags: ['Invoice'],
+            invalidatesTags: ['Invoice', 'Meta'],
         }),
 
         deleteInvoice: builder.mutation<void, number>({
@@ -106,16 +93,7 @@ const api = createApi({
                 url: `invoices/${String(invoiceId)}`,
                 method: 'DELETE',
             }),
-            invalidatesTags: ['Invoice'],
-        }),
-
-        // Returns a blob URL — revoke it with URL.revokeObjectURL when done
-        downloadInvoiceCsv: builder.query<string, number>({
-            query: (invoiceId) => ({
-                url: `invoices/${String(invoiceId)}/csv`,
-                responseHandler: blobUrl,
-                cache: 'no-cache',
-            }),
+            invalidatesTags: ['Invoice', 'Meta'],
         }),
 
         // ── Transactions ───────────────────────────────────────────────────────
@@ -136,52 +114,10 @@ const api = createApi({
                 method: 'PATCH',
                 body: fields,
             }),
-            // Update the row in place so the table doesn't flash while the
-            // summary refetches.
-            async onQueryStarted(
-                { invoiceId, id, fields },
-                { dispatch, queryFulfilled }
-            ) {
-                const patchResult = dispatch(
-                    api.util.updateQueryData(
-                        'getTransactions',
-                        invoiceId,
-                        (draft) => {
-                            const row = draft.find(
-                                (transaction) => transaction.id === id
-                            );
-
-                            if (row) {
-                                Object.assign(row, fields);
-                            }
-                        }
-                    )
-                );
-
-                try {
-                    const { data } = await queryFulfilled;
-
-                    dispatch(
-                        api.util.updateQueryData(
-                            'getTransactions',
-                            invoiceId,
-                            (draft) => {
-                                const index = draft.findIndex(
-                                    (transaction) => transaction.id === id
-                                );
-
-                                if (index !== -1) {
-                                    draft[index] = data;
-                                }
-                            }
-                        )
-                    );
-                } catch {
-                    patchResult.undo();
-                }
-            },
             invalidatesTags: (_result, _error, { invoiceId }) => [
+                { type: 'Transaction', id: invoiceId },
                 { type: 'Summary', id: invoiceId },
+                'Meta',
             ],
         }),
 
@@ -207,13 +143,10 @@ export const {
     useListInvoicesQuery,
     useUploadInvoiceMutation,
     useDeleteInvoiceMutation,
-    useDownloadInvoiceCsvQuery,
     useGetTransactionsQuery,
     usePatchTransactionMutation,
     useGetSummaryQuery,
     useGetMetaQuery,
 } = api;
-
-export { backendUrl };
 
 export default api;
