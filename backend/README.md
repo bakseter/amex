@@ -11,7 +11,8 @@ DATABASE_URL="postgresql://postgres:postgres@localhost:5432/invoices" go run .
 ```
 
 Env vars: `DATABASE_URL` (same default as the Python app), `PORT` (default 8000),
-`CORS_ORIGINS` (comma-separated, default `http://localhost:5173`, `*` allows all).
+`CORS_ORIGINS` (comma-separated, default `http://localhost:5173,http://127.0.0.1:5173`,
+`*` allows all).
 
 Upload:
 

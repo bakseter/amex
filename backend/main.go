@@ -74,7 +74,7 @@ func main() {
 	server := &Server{db: db}
 
 	router := gin.Default()
-	router.Use(corsMiddleware(env("CORS_ORIGINS", "http://localhost:5173")))
+	router.Use(corsMiddleware(env("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")))
 
 	// For OpenTelemetry, add otelgin here:
 	//   r.Use(otelgin.Middleware("amex-backend"))

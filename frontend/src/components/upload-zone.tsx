@@ -29,8 +29,16 @@ const UploadZone = ({ onUploaded }: { onUploaded: (id: number) => void }) => {
             const result = await upload(file).unwrap();
 
             onUploaded(result.invoice_id);
-        } catch {
-            setError('Upload failed. Check the file is an Amex CSV export.');
+        } catch (error) {
+            const detail =
+                typeof error === 'object' && error !== null
+                    ? (error as { data?: { detail?: string } }).data?.detail
+                    : undefined;
+
+            setError(
+                detail ??
+                    'Upload failed. Check the backend is running and allows this page origin.'
+            );
         }
     };
 
@@ -39,7 +47,12 @@ const UploadZone = ({ onUploaded }: { onUploaded: (id: number) => void }) => {
             <button
                 type="button"
                 disabled={isLoading}
-                onClick={() => ref.current?.click()}
+                onClick={() => {
+                    if (ref.current) {
+                        ref.current.value = '';
+                        ref.current.click();
+                    }
+                }}
                 onDragOver={(event) => {
                     event.preventDefault();
                     setDragging(true);
@@ -66,7 +79,9 @@ const UploadZone = ({ onUploaded }: { onUploaded: (id: number) => void }) => {
                 accept=".csv,text/csv"
                 className="hidden"
                 onChange={(event) => {
-                    void handle(event.target.files?.[0]);
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    void handle(file);
                 }}
             />
             {error && <div className="text-xs text-danger">{error}</div>}

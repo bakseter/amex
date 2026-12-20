@@ -2,6 +2,8 @@ package main
 
 import (
 	"database/sql"
+	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -35,6 +37,7 @@ CREATE INDEX IF NOT EXISTS ix_transaction_invoice_id ON "transaction" (invoice_i
 -- absent. Legacy columns and tables from removed features are left in place so
 -- startup never destroys existing data.
 ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS modified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE "transaction" ALTER COLUMN modified SET DEFAULT FALSE;
 ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS orig_category TEXT;
 ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS orig_is_shared BOOLEAN;
 ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS orig_cardholder TEXT;
@@ -199,6 +202,69 @@ func getTransaction(db queryRower, id int64) (*Transaction, error) {
 	return &t, nil
 }
 
+// canonicalizeCardholders upgrades legacy single-token cardholder labels when a
+// newly parsed name starts with that token, e.g. "Jon" -> "John Smith".
+// Only the parsed snapshot and untouched current labels are rewritten, so a
+// deliberate cardholder edit is preserved.
+func canonicalizeCardholders(tx *sql.Tx, parsed []ParsedTransaction) error {
+	rows, err := tx.Query(`SELECT DISTINCT orig_cardholder FROM "transaction"`)
+	if err != nil {
+		return err
+	}
+
+	existing := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+
+	for _, p := range parsed {
+		newName := p.Cardholder
+		newKey := strings.ToLower(newName)
+		best := ""
+		bestLen := 0
+		for old := range existing {
+			oldKey := strings.ToLower(strings.TrimSpace(old))
+			if oldKey == "" || oldKey == newKey || strings.Contains(oldKey, " ") {
+				continue
+			}
+			if strings.HasPrefix(newKey, oldKey+" ") && len(oldKey) > bestLen {
+				best = old
+				bestLen = len(oldKey)
+			}
+		}
+		if best == "" {
+			continue
+		}
+
+		res, err := tx.Exec(
+			`UPDATE "transaction"
+			 SET orig_cardholder = $1,
+			     cardholder = CASE WHEN cardholder = $2 THEN $1 ELSE cardholder END
+			 WHERE orig_cardholder = $2`,
+			newName, best,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			slog.Info("migrated legacy cardholder", "from", best, "to", newName, "rows", n)
+		}
+		delete(existing, best)
+		existing[newName] = true
+	}
+	return nil
+}
+
 func insertInvoice(db *sql.DB, filename string, parsed []ParsedTransaction) (*Invoice, error) {
 	dbTransaction, err := db.Begin()
 	if err != nil {
@@ -217,11 +283,15 @@ func insertInvoice(db *sql.DB, filename string, parsed []ParsedTransaction) (*In
 		return nil, err
 	}
 
+	if err := canonicalizeCardholders(dbTransaction, parsed); err != nil {
+		return nil, err
+	}
+
 	stmt, err := dbTransaction.Prepare(
 		`INSERT INTO "transaction"
 		 (invoice_id, "date", description, amount, cardholder, category, is_shared,
-		  orig_category, orig_is_shared, orig_cardholder)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		  orig_category, orig_is_shared, orig_cardholder, modified)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,false)`,
 	)
 	if err != nil {
 		return nil, err
