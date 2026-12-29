@@ -6,7 +6,8 @@ metadata:
 spec:
   endpointSelector:
     matchLabels:
-      app.kubernetes.io/instance: amex-database
+      cnpg.io/cluster: amex-database
+      app.kubernetes.io/component: database
 
   ingress:
     - fromEndpoints:
@@ -36,6 +37,10 @@ spec:
         - ports:
             - port: '9187'
               protocol: TCP
+          rules:
+            http:
+              - method: GET
+                path: /metrics
 
   egress:
     - toEndpoints:
@@ -49,10 +54,19 @@ spec:
           rules:
             dns:
               - matchName: 'kubernetes.default.svc.cluster.local'
+              - matchName: 'hel1.your-objectstorage.com'
+
 
     - toEntities:
         - kube-apiserver
       toPorts:
         - ports:
             - port: '6443'
+              protocol: TCP
+
+    - toFQDNs:
+        - matchName: 'hel1.your-objectstorage.com'
+      toPorts:
+        - ports:
+            - port: '443'
               protocol: TCP

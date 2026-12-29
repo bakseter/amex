@@ -16,6 +16,11 @@ spec:
   affinity:
     nodeSelector:
       node.longhorn.io/create-default-disk: 'config'
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: hetzner
   storage:
     size: 2Gi
   resources:

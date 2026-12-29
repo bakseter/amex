@@ -1,0 +1,8 @@
+apiVersion: objectstorage.hetzner.bakseter.no/v1alpha1
+kind: Bucket
+metadata:
+  name: amex-backup
+  namespace: amex
+spec:
+  name: bakseter-homelab-barman-amex-backup
+  location: hel1

@@ -1,0 +1,23 @@
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: hetzner
+  namespace: amex
+spec:
+  configuration:
+    destinationPath: s3://bakseter-homelab-barman-amex-backup/cnpg
+    endpointURL: https://hel1.your-objectstorage.com
+    s3AddressingStyle: path
+    s3Credentials:
+      accessKeyId:
+        name: hetzner-s3-credentials
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: hetzner-s3-credentials
+        key: ACCESS_SECRET_KEY
+      region:
+        name: hetzner-s3-credentials
+        key: AWS_REGION
+    wal:
+      compression: gzip
+  retentionPolicy: 30d
