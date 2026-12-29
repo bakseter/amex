@@ -53,9 +53,7 @@ spec:
               protocol: ANY
           rules:
             dns:
-              - matchName: 'kubernetes.default.svc.cluster.local'
               - matchName: 'hel1.your-objectstorage.com'
-
 
     - toEntities:
         - kube-apiserver
