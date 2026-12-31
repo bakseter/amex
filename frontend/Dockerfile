@@ -15,7 +15,7 @@ COPY . .
 RUN pnpm build
 
 
-FROM nginx/nginx-unprivileged:1.31.11-alpine-slim@sha256:41186d0f4620ce732fbd36d2119ddc33df5b8e608cebbda849bf46ffbbfa2eaa
+FROM nginx/nginx-unprivileged:1.31.11-alpine-slim@sha256:cc3bcf44f7965b903393e26c316d84b253471d26e62a85cb9c99d27e6f5a547c
 
 USER root
 
